@@ -1,5 +1,8 @@
 import Foundation
 import RealityKit
+// ObjectCaptureSession lives in RealityKit's SwiftUI cross-import overlay: it is only visible
+// when both RealityKit and SwiftUI are imported.
+import SwiftUI
 
 /// Scans one object with Object Capture (three orbits at different heights), then reconstructs a
 /// metric-scale USDZ model on device with Photogrammetry. The images are kept in the session so
