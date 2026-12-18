@@ -1,68 +1,81 @@
+# Session format (`task-capture/1`)
 
-# Data Specification
-
-This document describes the data format recorded by the app.
-
-The collected datasets are each contained in a folder, named after a random hash, for example `71de12f9`. A dataset folder has the following directory structure:
+One folder per session, named by its start time, under the app's `Documents/sessions/`.
 
 ```
-camera_matrix.csv
-odometry.csv
-imu.csv
-depth/
-  - 000000.png
-  - 000001.png
-  - ...
-confidence/
-  - 000000.png
-  - 000001.png
-  - ...
-distortion/          (optional, present when lens distortion data is available)
-  - 000000.bin
-  - 000001.bin
-  - ...
-rgb.mp4
+2026-12-18_14-03-11/
+  session.json
+  objects/
+    red_mug/
+      images/            Object Capture images (HEIC, with LiDAR depth and gravity embedded)
+      model.usdz         on-device Photogrammetry model: metric scale, its own object frame
+  room/
+    room.usdz            RoomPlan parametric model
+    room.json            RoomPlan CapturedRoom (Codable, RoomPlan's own keys)
+    worldmap.arworldmap  ARKit world map saved right after the room scan
+  takes/
+    take_001/
+      rgb.mp4            HEVC video, 1920x1440 landscape (sensor orientation), ~30 fps
+      depth/000000.png   16-bit PNG, 256x192, millimetres, 0 = no measurement
+      confidence/000000.png  8-bit PNG, 256x192, 0/1/2 (2 = high)
+      distortion/000000.bin  lens distortion lookup table, float32 LE (when ARKit provides it)
+      odometry.csv       one row per frame
+      imu.csv            raw accelerometer + gyroscope
+      camera_matrix.csv  3x3 intrinsics of the last frame (kept for Stray Scanner tools)
 ```
 
-`rgb.mp4` is an HEVC encoded video, which contains the recorded data from the iPhone's camera.
+## Coordinate frames
 
-The `depth/` directory contains the depth maps. One `.png` file per rgb frame. Each of these is a 16 bit grayscale png image. They have a height of 192 elements and width of 256 elements. The values are the measured depth in millimeters, for that pixel position. In [OpenCV](https://docs.opencv.org/4.5.5/), these can be read with `cv2.imread(depth_frame_path, -1)`.
+- **World**: the ARKit world frame of the room scan. Gravity-aligned, Y up, metres. `room.usdz`,
+  `room.json` and every take's poses are in it.
+- **Camera (odometry.csv)**: camera-to-world. The quaternion follows Stray Scanner: ARKit's camera
+  rotated 180° about x, i.e. an OpenCV camera (x right, y down, z forward). To get ARKit's camera
+  (y up, looking down −z), right-multiply by `diag(1, −1, −1, 1)`.
+- **Objects**: each `model.usdz` is in its own frame, metric scale. Its pose in the world is what
+  offline tracking recovers.
 
-The `confidence/` directory contains confidence maps corresponding to each depth map. They are grayscale png files encoding 192 x 256 element matrices. The values are either 0, 1 or 2. A higher value means a higher confidence.
+## Alignment guarantees
 
-The `camera_matrix.csv` is a 3 x 3 matrix containing the [camera intrinsic parameters](https://en.wikipedia.org/wiki/Camera_resectioning#Intrinsic_parameters) from the final recorded frame. This file is kept for backwards compatibility; for per-frame intrinsics use the `fx`, `fy`, `cx`, `cy` columns in `odometry.csv`.
+A frame is written to rgb.mp4, depth/, confidence/ and odometry.csv together or not at all:
+video frame N, `depth/N.png` and odometry row N are the same instant. Frames the encoder could
+not keep up with are skipped and counted in `dropped_frames`. Video presentation times are ARKit
+timestamps relative to the first frame.
 
-The `odometry.csv` file contains the camera pose and intrinsics for each frame. The first line is a header. The meaning of the fields are:
+Timestamps in odometry.csv and imu.csv are seconds on the same clock (device uptime).
 
-| Field | <div style="width: 500px">Meaning</div> |
+## session.json
+
+```json
+{
+  "format": "task-capture/1",
+  "id": "2026-12-18_14-03-11",
+  "created_at": "2026-12-18T14:03:11Z",
+  "device": {"model": "iPhone16,1", "system_version": "26.2", "app_version": "0.1.0"},
+  "stage": "finished",
+  "objects": [{"name": "red mug", "slug": "red_mug", "images_dir": "objects/red_mug/images",
+               "image_count": 112, "model": "objects/red_mug/model.usdz"}],
+  "room": {"usdz": "room/room.usdz", "json": "room/room.json", "world_map": "room/worldmap.arworldmap"},
+  "takes": [{"id": "take_001", "description": "put the red mug in the sink", "dir": "takes/take_001",
+             "started_at": "2026-12-18T14:10:00Z", "duration": 18.4, "frame_count": 552,
+             "dropped_frames": 3, "limited_tracking_frames": 0}]
+}
+```
+
+`stage` is `objects`, `room`, `takes` or `finished`; a reopened session resumes at its stage.
+
+## odometry.csv
+
+| column | meaning |
 |---|---|
-| timestamp | Timestamp in seconds |
-| frame | Frame number to which this pose corresponds to e.g. `000005` |
-| x | x coordinate in meters from when the session was started |
-| y | y coordinate in meters from when the session was started |
-| z | z coordinate in meters from when the session was started |
-| qx | x component of quaternion representing camera pose rotation |
-| qy | y component of quaternion representing camera pose rotation |
-| qz | z component of quaternion representing camera pose rotation |
-| qw | w component of quaternion representing camera pose rotation |
-| fx | Horizontal focal length in pixels |
-| fy | Vertical focal length in pixels |
-| cx | Principal point x coordinate in pixels |
-| cy | Principal point y coordinate in pixels |
-| distortion_center_x | x coordinate of the lens distortion center in pixels (empty if unavailable) |
-| distortion_center_y | y coordinate of the lens distortion center in pixels (empty if unavailable) |
+| timestamp | seconds (device uptime) |
+| frame | frame number, matches `depth/NNNNNN.png` |
+| x, y, z | camera position in the world, metres |
+| qx, qy, qz, qw | camera rotation (OpenCV camera convention, see above) |
+| fx, fy, cx, cy | intrinsics for the rgb.mp4 frame, pixels |
+| distortion_center_x, distortion_center_y | lens distortion centre, empty when unavailable |
+| tracking_state | `normal`, `limited_initializing`, `limited_relocalizing`, `limited_excessive_motion`, `limited_insufficient_features`, `limited_other`, `not_available` |
 
-The `distortion/` directory contains per-frame lens distortion lookup tables, present only when the device exposes calibration data. Each `.bin` file is a raw array of little-endian `float32` values mapping radial distance from the distortion center to a correction factor. The number of entries is `file_size_in_bytes / 4`. The filenames correspond to the `frame` field in `odometry.csv`.
+## imu.csv
 
-The `imu.csv` file contains timestamps, linear acceleration readings and angular rotation readings. The first line is a header. The meaning of the fields are:
-
-| Field | <div style="width: 500px">Meaning</div> |
-|---|---|
-| timestamp | Timestamp in seconds |
-| a\_x | Acceleration in m/s^2 in x direction |
-| a\_y | Acceleration in m/s^2 in y direction |
-| a\_z | Acceleration in m/s^2 in z direction |
-| alpha\_x | Rotation in rad/s around the x-axis |
-| alpha\_y | Rotation in rad/s around the y-axis |
-| alpha\_z | Rotation in rad/s around the z-axis |
-
+`timestamp, a_x, a_y, a_z, alpha_x, alpha_y, alpha_z`: acceleration in m/s² (device frame,
+including gravity) and rotation rate in rad/s, about 200 Hz.

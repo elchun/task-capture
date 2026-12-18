@@ -1,0 +1,38 @@
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  ios-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build for device (unsigned)
+        shell: bash
+        run: |
+          xcodebuild build \
+            -project TaskCapture.xcodeproj \
+            -scheme TaskCapture \
+            -destination 'generic/platform=iOS' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || true
+          grep -E "(error|warning): " build.log | sort -u || true
+          tail -5 build.log
+          grep -q "\*\* BUILD SUCCEEDED \*\*" build.log
+
+  python-tools:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - run: uv run pytest -q
